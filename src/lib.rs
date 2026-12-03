@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-application-permission-management: application permission management component model.
 //!
 //! Real implementation: permissions, events, validation, deterministic storage.
