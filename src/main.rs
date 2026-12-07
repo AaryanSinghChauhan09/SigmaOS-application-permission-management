@@ -1,75 +1,36 @@
-//! SigmaOS-application-permission-management — CLI over the persistent permission store.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! sigmaos-permissions — manage Flatpak app permissions.
 //!
-//! Commands:
-//!   permission add <id> <name> [kind] [detail]
-//!   permission list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_APPLICATION_PERMISSION_MANAGEMENT_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/application-permission-management.db`.
+//! usage: sigmaos-permissions <command>
+//!   tables                     list permission tables
+//!   list [table]               entries (all tables if omitted)
+//!   show <app-id>              all permissions for an app
+//!   set <table> <id> <app> [values...]
+//!   reset <app-id>             remove app overrides
+//!   apps                       installed flatpak apps
 
-use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use application_permission_management::{ApplicationPermissionManagement, Event, Permission};
+use application_permission_management::{PermissionManager, TABLES};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-application-permission-management: {msg}");
+    eprintln!("sigmaos-permissions: {msg}");
     ExitCode::FAILURE
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: sigmaos-application-permission-management [--store PATH] <command>\n\
+        "usage: sigmaos-permissions <command>\n\
          \n\
          commands:\n\
-         \x20 permission add <id> <name> [kind] [detail]\n\
-         \x20 permission list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+         \x20 tables\n\
+         \x20 list [table]\n\
+         \x20 show <app-id>\n\
+         \x20 set <table> <id> <app-id> [values...]\n\
+         \x20 reset <app-id>\n\
+         \x20 apps"
     );
     std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_APPLICATION_PERMISSION_MANAGEMENT_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/application-permission-management.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME").ok().map(|h| {
-                PathBuf::from(h).join(".local/state/sigmaos/application-permission-management.db")
-            })
-        })
-        .unwrap_or_else(|| PathBuf::from("application-permission-management.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 fn main() -> ExitCode {
@@ -77,88 +38,78 @@ fn main() -> ExitCode {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         usage();
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let mgr = PermissionManager::new();
+    let Some(cmd) = args.first().map(String::as_str) else {
+        usage()
     };
-    let mut store = match ApplicationPermissionManagement::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
+    let rest = &args[1..];
 
-    let mut dirty = false;
     match cmd {
-        "permission" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_permission(Permission {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
+        "tables" => {
+            for t in TABLES {
+                println!("{t}");
             }
-            Some("list") => {
-                for it in store.permissions() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("permissions: {}", store.permission_count());
-            println!("events: {}", store.event_count());
+            ExitCode::SUCCESS
         }
+        "list" => match rest.first() {
+            Some(table) => match mgr.list(table) {
+                Ok(perms) => {
+                    for p in &perms {
+                        println!("{}\t{}", p.id, p.fields.join("\t"));
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            },
+            None => match mgr.list_all() {
+                Ok(tables) => {
+                    for (table, perms) in tables {
+                        for p in &perms {
+                            println!("{}\t{}\t{}", table, p.id, p.fields.join("\t"));
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            },
+        },
+        "show" => match rest.first() {
+            Some(app) => match mgr.show(app) {
+                Ok(t) => {
+                    print!("{t}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            },
+            None => usage(),
+        },
+        "set" => {
+            let (Some(table), Some(id), Some(app)) = (rest.first(), rest.get(1), rest.get(2))
+            else {
+                usage()
+            };
+            let values: Vec<String> = rest[3..].to_vec();
+            match mgr.set(table, id, app, &values) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(e),
+            }
+        }
+        "reset" => match rest.first() {
+            Some(app) => match mgr.reset(app) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => fail(e),
+            },
+            None => usage(),
+        },
+        "apps" => match mgr.apps() {
+            Ok(apps) => {
+                for a in apps {
+                    println!("{a}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }

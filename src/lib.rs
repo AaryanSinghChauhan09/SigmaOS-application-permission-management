@@ -1,245 +1,234 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-application-permission-management: application permission management component model.
+//! SigmaOS-application-permission-management: Flatpak permission
+//! management via `flatpak permission-*`.
 //!
-//! Real implementation: permissions, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Real implementation over `flatpak` (`SIGMAOS_FLATPAK`
+//! overridable): list permission tables and entries, show an app's
+//! permissions, set/unset permissions via `flatpak permission-set`
+//! and `flatpak override`. Fail-fast on backend errors.
 
-use std::collections::BTreeMap;
 use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Permission {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
+use std::path::PathBuf;
+use std::process::Command;
 
 #[derive(Debug)]
-pub enum ApplicationPermissionManagementError {
-    EmptyPermissionName,
-    DuplicatePermission(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
+pub enum PermError {
+    BackendNotFound,
+    BackendFailed { args: Vec<String>, stderr: String },
+    Parse(String),
+    UnknownTable(String),
 }
 
-impl fmt::Display for ApplicationPermissionManagementError {
+impl fmt::Display for PermError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyPermissionName => write!(f, "permission name must not be empty"),
-            Self::DuplicatePermission(id) => write!(f, "duplicate permission {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+            Self::BackendNotFound => write!(f, "flatpak not found"),
+            Self::BackendFailed { args, stderr } => {
+                write!(f, "flatpak {} failed: {}", args.join(" "), stderr.trim())
+            }
+            Self::Parse(m) => write!(f, "flatpak output parse error: {m}"),
+            Self::UnknownTable(t) => write!(f, "unknown permission table: {t}"),
         }
     }
 }
 
-impl std::error::Error for ApplicationPermissionManagementError {}
+impl std::error::Error for PermError {}
 
-pub struct ApplicationPermissionManagement {
-    pub name: String,
-    permissions: BTreeMap<String, Permission>,
-    events: BTreeMap<String, Event>,
+/// Standard Flatpak permission tables.
+pub const TABLES: &[&str] = &["table", "devices", "filesystems", "network", "system"];
+
+/// One permission entry row from `flatpak permission-list <table>`.
+#[derive(Debug, Clone)]
+pub struct Permission {
+    /// First column (e.g. "bluetooth", "camera", "filesystem home").
+    pub id: String,
+    /// Remaining columns (app id, talk name, devices, ...).
+    pub fields: Vec<String>,
+    /// Raw line for fidelity.
+    pub raw: String,
 }
 
-impl ApplicationPermissionManagement {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            permissions: BTreeMap::new(),
-            events: BTreeMap::new(),
+/// Flatpak backend.
+pub struct PermissionManager {
+    bin: PathBuf,
+}
+
+impl PermissionManager {
+    /// `$SIGMAOS_FLATPAK` override, else `flatpak` on PATH.
+    pub fn new() -> Self {
+        let bin = std::env::var_os("SIGMAOS_FLATPAK")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("flatpak"));
+        Self { bin }
+    }
+
+    fn run(&self, args: &[&str]) -> Result<String, PermError> {
+        let out = Command::new(&self.bin)
+            .args(args)
+            .output()
+            .map_err(|_| PermError::BackendNotFound)?;
+        if !out.status.success() {
+            return Err(PermError::BackendFailed {
+                args: args.iter().map(|s| s.to_string()).collect(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            });
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn valid_table(table: &str) -> Result<(), PermError> {
+        if TABLES.contains(&table) {
+            Ok(())
+        } else {
+            Err(PermError::UnknownTable(table.to_string()))
         }
     }
 
-    pub fn add_permission(
-        &mut self,
-        item: Permission,
-    ) -> Result<(), ApplicationPermissionManagementError> {
-        if item.name.trim().is_empty() {
-            return Err(ApplicationPermissionManagementError::EmptyPermissionName);
-        }
-        let id = item.id.clone();
-        if self.permissions.contains_key(&id) {
-            return Err(ApplicationPermissionManagementError::DuplicatePermission(
-                id.clone(),
-            ));
-        }
-        self.permissions.insert(id, item);
-        Ok(())
-    }
-
-    pub fn permission_count(&self) -> usize {
-        self.permissions.len()
-    }
-
-    pub fn get_permission(&self, id: &str) -> Option<&Permission> {
-        self.permissions.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ApplicationPermissionManagementError> {
-        if event.subject.trim().is_empty() {
-            return Err(ApplicationPermissionManagementError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn permissions(&self) -> impl Iterator<Item = &Permission> {
-        self.permissions.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.permissions.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ApplicationPermissionManagementError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ApplicationPermissionManagementError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ApplicationPermissionManagementError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_permission(Permission {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+    /// `flatpak permission-list` — all tables' entries.
+    pub fn list_all(&self) -> Result<Vec<(String, Vec<Permission>)>, PermError> {
+        let mut out = Vec::new();
+        for table in TABLES {
+            let entries = self.list(table)?;
+            if !entries.is_empty() {
+                out.push((table.to_string(), entries));
             }
         }
-        Ok(store)
+        Ok(out)
     }
+
+    /// `flatpak permission-list <table>` — entries for one table.
+    pub fn list(&self, table: &str) -> Result<Vec<Permission>, PermError> {
+        Self::valid_table(table)?;
+        let text = self.run(&["permission-list", table])?;
+        Ok(parse_permission_list(&text))
+    }
+
+    /// `flatpak permission-show <app-id>` — all permissions for an app.
+    pub fn show(&self, app_id: &str) -> Result<String, PermError> {
+        self.run(&["permission-show", app_id])
+    }
+
+    /// `flatpak permission-set <table> <id> <app> [values...]`.
+    /// Empty `values` resets the permission to default.
+    pub fn set(
+        &self,
+        table: &str,
+        id: &str,
+        app_id: &str,
+        values: &[String],
+    ) -> Result<(), PermError> {
+        Self::valid_table(table)?;
+        let mut args = vec![
+            "permission-set".to_string(),
+            table.to_string(),
+            id.to_string(),
+            app_id.to_string(),
+        ];
+        args.extend(values.iter().cloned());
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run(&refs).map(|_| ())
+    }
+
+    /// Remove an override for an app: `flatpak override --user --reset <app>`.
+    pub fn reset(&self, app_id: &str) -> Result<(), PermError> {
+        self.run(&["override", "--user", "--reset", app_id])
+            .map(|_| ())
+    }
+
+    /// `flatpak list --app` — installed flatpak apps.
+    pub fn apps(&self) -> Result<Vec<String>, PermError> {
+        let text = self.run(&["list", "--app", "--columns=application"])?;
+        Ok(text
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty() && !l.starts_with("Application"))
+            .collect())
+    }
+}
+
+impl Default for PermissionManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Parse `flatpak permission-list` tabular output.
+/// Header row contains column names; data rows are whitespace/tab
+/// separated with the first field being the permission id.
+pub fn parse_permission_list(text: &str) -> Vec<Permission> {
+    let mut perms = Vec::new();
+    let mut lines = text.lines().peekable();
+    // Skip header if present.
+    if let Some(first) = lines.peek() {
+        if first.to_lowercase().contains("id") || first.contains('\t') && first.contains("APP") {
+            lines.next();
+        }
+    }
+    for line in lines {
+        let t = line.trim_end();
+        if t.trim().is_empty() {
+            continue;
+        }
+        // Fields are tab-separated in flatpak output.
+        let fields: Vec<String> = t
+            .split('\t')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if fields.is_empty() {
+            continue;
+        }
+        // Some flatpak versions space-separate; fall back to 2+ spaces.
+        let fields = if fields.len() == 1 && t.contains("  ") {
+            t.split_whitespace()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        } else {
+            fields
+        };
+        perms.push(Permission {
+            id: fields[0].clone(),
+            fields: fields[1..].to_vec(),
+            raw: t.to_string(),
+        });
+    }
+    perms
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_permission(id: &str, name: &str) -> Permission {
-        Permission {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn test_parse_permission_list() {
+        let text =
+            "ID\tAPP\tTALK_NAME\nbluetooth\torg.foo.Bar\tbluetoothd\ncamera\torg.foo.Bar\t-\n";
+        let perms = parse_permission_list(text);
+        assert_eq!(perms.len(), 2);
+        assert_eq!(perms[0].id, "bluetooth");
+        assert_eq!(perms[0].fields[0], "org.foo.Bar");
+        assert_eq!(perms[1].fields[1], "-");
     }
 
     #[test]
-    fn test_create() {
-        let m = ApplicationPermissionManagement::new("ApplicationPermissionManagement");
-        assert_eq!(m.name, "ApplicationPermissionManagement");
-        assert_eq!(m.permission_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn test_parse_no_header() {
+        let text = "filesystem\thost\nnetwork\thost\n";
+        let perms = parse_permission_list(text);
+        assert_eq!(perms.len(), 2);
+        assert_eq!(perms[0].id, "filesystem");
     }
 
     #[test]
-    fn test_add_permission() {
-        let mut m = ApplicationPermissionManagement::new("ApplicationPermissionManagement");
-        m.add_permission(sample_permission("a1", "Alpha")).unwrap();
-        assert_eq!(m.permission_count(), 1);
-        assert!(m.get_permission("a1").is_some());
+    fn test_unknown_table_rejected() {
+        let m = PermissionManager::new();
+        assert!(matches!(m.list("bogus"), Err(PermError::UnknownTable(_))));
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ApplicationPermissionManagement::new("ApplicationPermissionManagement");
-        assert!(m.add_permission(sample_permission("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ApplicationPermissionManagement::new("ApplicationPermissionManagement");
-        m.add_permission(sample_permission("x", "One")).unwrap();
-        assert!(m.add_permission(sample_permission("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ApplicationPermissionManagement::new("ApplicationPermissionManagement");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn test_backend_missing() {
+        std::env::set_var("SIGMAOS_FLATPAK", "/nonexistent/flatpak");
+        let m = PermissionManager::new();
+        assert!(matches!(m.list("table"), Err(PermError::BackendNotFound)));
+        std::env::remove_var("SIGMAOS_FLATPAK");
     }
 }
