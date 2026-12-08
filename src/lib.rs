@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-application-permission-management: Flatpak permission
 //! management via `flatpak permission-*`.
