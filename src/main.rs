@@ -19,9 +19,7 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-permissions <command>\n\
+const USAGE: &str = "usage: sigmaos-permissions <command>\n\
          \n\
          commands:\n\
          \x20 tables\n\
@@ -29,15 +27,22 @@ fn usage() -> ! {
          \x20 show <app-id>\n\
          \x20 set <table> <id> <app-id> [values...]\n\
          \x20 reset <app-id>\n\
-         \x20 apps"
-    );
+         \x20 apps";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+        help();
     }
     let mgr = PermissionManager::new();
     let Some(cmd) = args.first().map(String::as_str) else {
