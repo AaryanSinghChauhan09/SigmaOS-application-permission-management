@@ -1,6 +1,6 @@
 ---
 name: sigmaos-application-permission-management-maintenance
-description: Maintain SigmaOS-application-permission-management (system): Application Permission Management
+description: "Maintain SigmaOS-application-permission-management (system): Application Permission Management"
 ---
 
 # SigmaOS-application-permission-management Maintenance & Parity Skill
