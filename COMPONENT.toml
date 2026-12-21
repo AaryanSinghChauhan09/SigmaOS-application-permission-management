@@ -7,7 +7,7 @@ description = "Application Permission Management"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-application-permission-management"]
 depends_on = []
 
 [maturity]
