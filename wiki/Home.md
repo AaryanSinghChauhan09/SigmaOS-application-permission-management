@@ -1,10 +1,10 @@
 # SigmaOS-application-permission-management
 
-Application Permission Management
+Application permission management — Flatpak permission inspection and control
 
 ## Overview
 
-`SigmaOS-application-permission-management` — Application Permission Management. It follows the fleet-wide
+`SigmaOS-application-permission-management` — Application permission management — Flatpak permission inspection and control. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

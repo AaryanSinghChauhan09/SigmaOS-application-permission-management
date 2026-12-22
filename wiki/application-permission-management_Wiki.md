@@ -1,6 +1,6 @@
 # SigmaOS-application-permission-management Component Wiki
 
-Application Permission Management
+Application permission management — Flatpak permission inspection and control
 
 ## Component contract
 

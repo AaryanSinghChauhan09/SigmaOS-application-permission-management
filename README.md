@@ -1,6 +1,6 @@
 # SigmaOS-application-permission-management
 
-- **Description:** Application Permission Management
+- **Description:** Application permission management — Flatpak permission inspection and control
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~356 non-empty LOC
 - **Tests:** `tests/` present
