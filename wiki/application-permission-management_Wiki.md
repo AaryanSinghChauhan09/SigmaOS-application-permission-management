@@ -4,7 +4,7 @@ Application Permission Management
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-application-permission-management`
 - **Maturity:** Implemented
 - **Language:** rust
 
